@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -11,9 +12,15 @@ import (
 	"time"
 )
 
+const (
+	maxBuckets = 10000
+	bucketIdleTTL = 10 * time.Minute
+)
+
 type bucket struct {
 	tokens     float64
 	lastRefill time.Time
+	lastSeen   time.Time
 }
 
 type limiter struct {
@@ -33,14 +40,33 @@ func newLimiter(capacity, refillRate float64) *limiter {
 	}
 }
 
-func (l *limiter) allow(key string) bool {
+// allow returns whether the request is permitted and, when denied, the
+// duration until the next token is expected to become available.
+func (l *limiter) allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
 	b, exists := l.buckets[key]
 	if !exists {
-		b = &bucket{tokens: l.capacity, lastRefill: now}
+		if len(l.buckets) >= maxBuckets {
+			for existingKey, existing := range l.buckets {
+				if now.Sub(existing.lastSeen) >= bucketIdleTTL {
+					delete(l.buckets, existingKey)
+				}
+			}
+		}
+		if len(l.buckets) >= maxBuckets {
+			var oldestKey string
+			var oldest time.Time
+			for existingKey, existing := range l.buckets {
+				if oldestKey == "" || existing.lastSeen.Before(oldest) {
+					oldestKey, oldest = existingKey, existing.lastSeen
+				}
+			}
+			delete(l.buckets, oldestKey)
+		}
+		b = &bucket{tokens: l.capacity, lastRefill: now, lastSeen: now}
 		l.buckets[key] = b
 	}
 
@@ -52,12 +78,17 @@ func (l *limiter) allow(key string) bool {
 		}
 		b.lastRefill = now
 	}
+	b.lastSeen = now
 
 	if b.tokens < 1 {
-		return false
+		wait := time.Duration(math.Ceil((1-b.tokens)/l.refillRate*float64(time.Second)))
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return false, wait
 	}
 	b.tokens--
-	return true
+	return true, 0
 }
 
 func clientKey(r *http.Request) string {
@@ -77,9 +108,11 @@ func rateLimit(l *limiter, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !l.allow(clientKey(r)) {
+		allowed, retryAfter := l.allow(clientKey(r))
+		if !allowed {
+			seconds := int(math.Ceil(retryAfter.Seconds()))
 			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Retry-After", "1")
+			w.Header().Set("Retry-After", strconv.Itoa(seconds))
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "rate limit exceeded"})
 			return
@@ -89,10 +122,13 @@ func rateLimit(l *limiter, next http.Handler) http.Handler {
 }
 
 func main() {
-	capacity, _ := strconv.ParseFloat(envOr("RATE_LIMIT_CAPACITY", "10"), 64)
-	refill, _ := strconv.ParseFloat(envOr("RATE_LIMIT_REFILL_PER_SECOND", "2"), 64)
-	if capacity < 1 || refill <= 0 {
-		log.Fatal("rate limit capacity must be >= 1 and refill rate must be > 0")
+	capacity, err := strconv.ParseFloat(envOr("RATE_LIMIT_CAPACITY", "10"), 64)
+	if err != nil || math.IsNaN(capacity) || math.IsInf(capacity, 0) || capacity < 1 {
+		log.Fatal("RATE_LIMIT_CAPACITY must be a finite number >= 1")
+	}
+	refill, err := strconv.ParseFloat(envOr("RATE_LIMIT_REFILL_PER_SECOND", "2"), 64)
+	if err != nil || math.IsNaN(refill) || math.IsInf(refill, 0) || refill <= 0 {
+		log.Fatal("RATE_LIMIT_REFILL_PER_SECOND must be a finite number > 0")
 	}
 
 	mux := http.NewServeMux()
