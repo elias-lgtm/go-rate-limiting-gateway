@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	maxBuckets = 10000
+	maxBuckets    = 10000
 	bucketIdleTTL = 10 * time.Minute
 )
 
@@ -81,7 +81,7 @@ func (l *limiter) allow(key string) (bool, time.Duration) {
 	b.lastSeen = now
 
 	if b.tokens < 1 {
-		wait := time.Duration(math.Ceil((1-b.tokens)/l.refillRate*float64(time.Second)))
+		wait := time.Duration(math.Ceil((1 - b.tokens) / l.refillRate * float64(time.Second)))
 		if wait < time.Second {
 			wait = time.Second
 		}
