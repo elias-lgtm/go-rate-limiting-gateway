@@ -1,5 +1,7 @@
 # Go Rate-Limiting API Gateway
 
+[![Go CI](https://github.com/elias-lgtm/go-rate-limiting-gateway/workflows/Go%20CI/badge.svg)](https://github.com/elias-lgtm/go-rate-limiting-gateway/actions/workflows/tests.yml)
+
 A small concurrent HTTP gateway demonstrating per-client token-bucket rate limiting using only the Go standard library.
 
 ## Features
