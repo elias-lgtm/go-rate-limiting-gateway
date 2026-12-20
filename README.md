@@ -12,6 +12,25 @@ A small concurrent HTTP gateway demonstrating per-client token-bucket rate limit
 - Health endpoint excluded from throttling
 - Unit tests with a controllable clock
 
+## Architecture
+
+The HTTP middleware checks each request before it reaches the route handler. The health endpoint bypasses rate limiting; other requests are identified by API key or client IP and checked against the shared in-memory token-bucket limiter.
+
+```mermaid
+flowchart TD
+    A[Incoming HTTP request] --> B[Rate-limit middleware]
+    B --> C{Path is /health?}
+    C -- Yes --> H[Health handler]
+    H --> I[JSON health response]
+    C -- No --> D[Identify client<br/>API key or remote IP]
+    D --> E[Token-bucket limiter]
+    E <--> F[(Per-client buckets)]
+    E --> G{Token available?}
+    G -- Yes --> J[Route handler]
+    J --> K[JSON resource response]
+    G -- No --> L[HTTP 429<br/>Retry-After header]
+```
+
 ## Run
 Requires Go 1.23+.
 
