@@ -57,14 +57,21 @@ func (l *limiter) allow(key string) (bool, time.Duration) {
 			}
 		}
 		if len(l.buckets) >= maxBuckets {
-			var oldestKey string
-			var oldest time.Time
-			for existingKey, existing := range l.buckets {
-				if oldestKey == "" || existing.lastSeen.Before(oldest) {
-					oldestKey, oldest = existingKey, existing.lastSeen
+			// Never evict an active client's bucket: doing so would reset its
+			// rate limit and let high-cardinality traffic bypass enforcement.
+			// Tell new clients when the earliest bucket could become reclaimable.
+			var earliestExpiry time.Time
+			for _, existing := range l.buckets {
+				expiresAt := existing.lastSeen.Add(bucketIdleTTL)
+				if earliestExpiry.IsZero() || expiresAt.Before(earliestExpiry) {
+					earliestExpiry = expiresAt
 				}
 			}
-			delete(l.buckets, oldestKey)
+			wait := earliestExpiry.Sub(now)
+			if wait < time.Second {
+				wait = time.Second
+			}
+			return false, wait
 		}
 		b = &bucket{tokens: l.capacity, lastRefill: now, lastSeen: now}
 		l.buckets[key] = b
