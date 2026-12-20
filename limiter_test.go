@@ -132,3 +132,44 @@ func TestLimiterBoundsStoredBuckets(t *testing.T) {
 		t.Fatalf("stored %d buckets, maximum is %d", got, maxBuckets)
 	}
 }
+
+func TestLimiterDoesNotEvictActiveBucketsAtCapacity(t *testing.T) {
+	l := newLimiter(1, 1)
+	now := time.Unix(100, 0)
+	l.now = func() time.Time { return now }
+
+	for i := 0; i < maxBuckets; i++ {
+		if allowed, _ := l.allow("client-" + strconv.Itoa(i)); !allowed {
+			t.Fatalf("initial request for client-%d should be allowed", i)
+		}
+	}
+
+	if allowed, wait := l.allow("new-client"); allowed || wait <= 0 {
+		t.Fatalf("new client should be rejected with a retry delay, got allowed=%v wait=%v", allowed, wait)
+	}
+
+	if allowed, _ := l.allow("client-0"); allowed {
+		t.Fatal("active client's exhausted bucket must not be evicted")
+	}
+	if got := len(l.buckets); got != maxBuckets {
+		t.Fatalf("stored %d buckets, want exactly %d", got, maxBuckets)
+	}
+}
+
+func TestLimiterReclaimsExpiredBucketsAtCapacity(t *testing.T) {
+	l := newLimiter(1, 1)
+	now := time.Unix(100, 0)
+	l.now = func() time.Time { return now }
+
+	for i := 0; i < maxBuckets; i++ {
+		l.allow("client-" + strconv.Itoa(i))
+	}
+
+	now = now.Add(bucketIdleTTL)
+	if allowed, _ := l.allow("new-client"); !allowed {
+		t.Fatal("new client should be admitted after expired buckets are reclaimed")
+	}
+	if got := len(l.buckets); got != 1 {
+		t.Fatalf("stored %d buckets after cleanup, want 1", got)
+	}
+}
